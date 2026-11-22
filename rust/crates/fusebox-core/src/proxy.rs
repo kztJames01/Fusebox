@@ -299,6 +299,10 @@ where
         }
     });
 
+    // Drop the template sender so `diag_rx` closes once both `stderr_task` and
+    // `stdout_task` finish draining the child's pipes.
+    drop(diag_tx);
+
     // ── Task: host stdin reader ──────────────────────────────────────────────
     let (passthru_tx, mut passthru_rx) = mpsc::channel::<Vec<u8>>(64);
     let fwd_task = tokio::spawn(async move {
@@ -324,6 +328,8 @@ where
     let mut sigterm_sent = false;
     let mut timed_out = false;
     let mut child_exit_code: Option<i32> = None;
+    let mut frame_closed = false;
+    let mut diag_closed = false;
 
     loop {
         tokio::select! {
@@ -374,7 +380,7 @@ where
             },
 
             // Child → Host: forward validated protocol frames to host stdout
-            frame = frame_rx.recv() => {
+            frame = frame_rx.recv(), if !frame_closed => {
                 match frame {
                     Some(f) => {
                         let payload = format_frame_for_host(&f, config.framing_mode);
@@ -382,6 +388,7 @@ where
                         let _ = host_stdout.flush().await;
                     }
                     None => {
+                        frame_closed = true;
                         // Child stdout has closed. If child_stdin is still open, close it.
                         if child_stdin.is_some() {
                             drop(child_stdin.take());
@@ -395,12 +402,17 @@ where
             },
 
             // Diagnostics (stray stdout noise + child stderr): live stream to diag_sink
-            diag_item = diag_rx.recv() => {
-                if let Some(entry) = diag_item {
-                    let _ = diag_sink.write_all(format!("{entry}\n").as_bytes()).await;
-                    let _ = diag_sink.flush().await;
-                    if captured_diagnostics.len() < MAX_DIAGNOSTIC_ENTRIES {
-                        captured_diagnostics.push(entry);
+            diag_item = diag_rx.recv(), if !diag_closed => {
+                match diag_item {
+                    Some(entry) => {
+                        let _ = diag_sink.write_all(format!("{entry}\n").as_bytes()).await;
+                        let _ = diag_sink.flush().await;
+                        if captured_diagnostics.len() < MAX_DIAGNOSTIC_ENTRIES {
+                            captured_diagnostics.push(entry);
+                        }
+                    }
+                    None => {
+                        diag_closed = true;
                     }
                 }
             },
@@ -444,26 +456,47 @@ where
         }
     }
 
-    // Drain any remaining protocol frames
-    while let Ok(frame) = frame_rx.try_recv() {
-        let payload = format_frame_for_host(&frame, config.framing_mode);
-        let _ = host_stdout.write_all(&payload).await;
-    }
-    let _ = host_stdout.flush().await;
+    // Stop forwarding host stdin now that the child has exited.
+    drop(child_stdin.take());
+    fwd_task.abort();
 
-    // Drain any remaining diagnostics
-    while let Ok(entry) = diag_rx.try_recv() {
-        let _ = diag_sink.write_all(format!("{entry}\n").as_bytes()).await;
-        if captured_diagnostics.len() < MAX_DIAGNOSTIC_ENTRIES {
-            captured_diagnostics.push(entry);
+    // Drain any remaining protocol frames and diagnostics until the reader tasks
+    // observe EOF on the child's pipes (bounded in case a grandchild holds them open).
+    let drain_deadline = tokio::time::sleep(Duration::from_secs(1));
+    tokio::pin!(drain_deadline);
+    while !frame_closed || !diag_closed {
+        tokio::select! {
+            frame = frame_rx.recv(), if !frame_closed => {
+                match frame {
+                    Some(f) => {
+                        let payload = format_frame_for_host(&f, config.framing_mode);
+                        let _ = host_stdout.write_all(&payload).await;
+                    }
+                    None => frame_closed = true,
+                }
+            }
+            diag = diag_rx.recv(), if !diag_closed => {
+                match diag {
+                    Some(entry) => {
+                        let _ = diag_sink.write_all(format!("{entry}\n").as_bytes()).await;
+                        if captured_diagnostics.len() < MAX_DIAGNOSTIC_ENTRIES {
+                            captured_diagnostics.push(entry);
+                        }
+                    }
+                    None => diag_closed = true,
+                }
+            }
+            _ = &mut drain_deadline => {
+                break;
+            }
         }
     }
+    let _ = host_stdout.flush().await;
     let _ = diag_sink.flush().await;
 
-    // Abort background tasks
+    // Abort any background reader tasks that did not exit before the drain deadline.
     stderr_task.abort();
     stdout_task.abort();
-    fwd_task.abort();
 
     Ok(ProxyOutcome {
         child_exit_code,

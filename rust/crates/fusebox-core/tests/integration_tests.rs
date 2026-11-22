@@ -233,7 +233,7 @@ async fn test_proxy_integration_child_ignoring_stdin_eof_killed_by_timeout() {
     #[cfg(not(windows))]
     let (executable, argv) = (
         "sh".to_string(),
-        vec!["-c".to_string(), "sleep 60".to_string()],
+        vec!["-c".to_string(), "trap '' TERM; exec sleep 60".to_string()],
     );
 
     let timeout = Duration::from_millis(600);
@@ -288,7 +288,7 @@ async fn test_proxy_integration_shutdown_signal_propagation() {
     #[cfg(not(windows))]
     let (executable, argv) = (
         "sh".to_string(),
-        vec!["-c".to_string(), "sleep 60".to_string()],
+        vec!["-c".to_string(), "trap '' TERM; exec sleep 60".to_string()],
     );
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);

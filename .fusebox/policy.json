@@ -1,0 +1,26 @@
+{
+  "schemaVersion": "1",
+  "sessionId": "195219e0-63d9-48ea-b5a7-18ea139a63f8",
+  "workspaceRoots": [
+    "/Users/kaungzawthant/code/fusebox"
+  ],
+  "readRoots": [
+    "/Users/kaungzawthant/code/fusebox"
+  ],
+  "writeRoots": [
+    "/Users/kaungzawthant/code/fusebox"
+  ],
+  "protectedRoots": [
+    "/Users/kaungzawthant/code/fusebox/.fusebox"
+  ],
+  "allowedCommandClasses": [
+    "build",
+    "test",
+    "format",
+    "lint"
+  ],
+  "networkPolicy": "deny_all",
+  "approvalPolicy": "deny",
+  "expiresAt": null,
+  "policyHash": "7c41627f96f236444da19f55596555bc08ce5c6e48cedaf9cda9721bb1d55a18"
+}
