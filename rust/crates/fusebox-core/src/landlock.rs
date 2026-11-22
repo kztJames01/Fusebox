@@ -176,8 +176,8 @@ mod linux_impl {
     const RULESET_ATTR_SIZE: usize = std::mem::size_of::<LandlockRulesetAttr>();
 
     // landlock_path_beneath_attr layout.
-    // struct landlock_path_beneath_attr { __u64 allowed_access; __s32 parent_fd; }
-    #[repr(C)]
+    // struct landlock_path_beneath_attr { __u64 allowed_access; __s32 parent_fd; } __attribute__((packed));
+    #[repr(C, packed)]
     struct LandlockPathBeneathAttr {
         allowed_access: u64,
         parent_fd: i32,
@@ -412,6 +412,24 @@ mod linux_impl {
                 )));
             }
 
+            // Linux rejects directory-only rights (READ_DIR, REMOVE_*, MAKE_*, REFER)
+            // with EINVAL when applied to a non-directory fd (such as /etc/ld.so.cache
+            // or /dev/null). Use fstatat with AT_EMPTY_PATH because path_fd was opened
+            // with O_PATH (regular fstat returns EBADF on O_PATH fds).
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let empty = c"";
+            let stat_ret =
+                unsafe { libc::fstatat(path_fd, empty.as_ptr(), &mut st, libc::AT_EMPTY_PATH) };
+            if stat_ret == 0 && (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                const FILE_COMPATIBLE_RIGHTS: u64 =
+                    LL_EXEC_FILE | LL_WRITE_FILE | LL_READ_FILE | LL_TRUNCATE;
+                allowed &= FILE_COMPATIBLE_RIGHTS;
+                if allowed == 0 {
+                    unsafe { libc::close(path_fd) };
+                    continue;
+                }
+            }
+
             let path_beneath = LandlockPathBeneathAttr {
                 allowed_access: allowed,
                 parent_fd: path_fd,
@@ -572,22 +590,20 @@ pub fn workspace_ruleset(workspace_root: &str, allow_writes: bool) -> Vec<FsRule
         rights: ws_rights,
     });
 
-    // Common Linux runtime paths — read + exec only.
-    let runtime_paths = [
-        "/usr",
-        "/bin",
-        "/sbin",
-        "/lib",
-        "/lib64",
-        "/lib32",
-        "/etc/ld.so.cache",
-    ];
-    for path in &runtime_paths {
+    // Common Linux runtime directories — read + exec only.
+    let runtime_dirs = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32"];
+    for path in &runtime_dirs {
         rules.push(FsRule {
             path: path.to_string(),
             rights: vec![FsRight::Execute, FsRight::ReadFile, FsRight::ReadDir],
         });
     }
+
+    // Dynamic linker cache is a regular file, not a directory.
+    rules.push(FsRule {
+        path: "/etc/ld.so.cache".to_string(),
+        rights: vec![FsRight::ReadFile],
+    });
 
     // /proc/self — needed by some loaders and profilers.
     rules.push(FsRule {

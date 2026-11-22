@@ -224,8 +224,10 @@ pub fn run(
         // error instead of exec'ing when confinement cannot be applied.
         unsafe {
             cmd.pre_exec(move || {
-                landlock::apply_ruleset(&rules, &child_probe, strict)
-                    .map_err(|e| std::io::Error::other(e.to_string()))
+                landlock::apply_ruleset(&rules, &child_probe, strict).map_err(|e| {
+                    eprintln!("fusebox confinement: {e}");
+                    std::io::Error::other(e.to_string())
+                })
             });
         }
     }
